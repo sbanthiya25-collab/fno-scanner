@@ -632,6 +632,10 @@ def run_cycle(stocks, telegram=True):
         log.warning("%d stocks still missing the latest candle; using what is available.", len(stale))
 
     rows = compute_rows(stocks, intraday, boundary)
+    if not rows:
+        # e.g. a market holiday where the API returns an empty list or an older day's candles
+        log.warning("No candles dated today for any stock (market holiday?). Skipping.")
+        return "nodata"
 
     missing_warm = sum(1 for k in stocks if k not in CACHE.warm)
     if missing_warm:
