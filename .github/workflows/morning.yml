@@ -1,0 +1,36 @@
+name: Scanner - morning (9:10 to 14:55 IST)
+
+on:
+  schedule:
+    - cron: "40 3 * * 1-5"      # 03:40 UTC = 09:10 IST, Monday to Friday
+  workflow_dispatch:             # lets you start it by hand from the Actions tab
+
+concurrency:
+  group: scanner
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Run scanner
+        run: python -u fno_rsi_scanner.py
+        env:
+          STOP_AFTER: "14:55"
+          EXIT_IF_NO_DATA: "1"
+          UPSTOX_ACCESS_TOKEN: ${{ secrets.UPSTOX_ACCESS_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FIREBASE_DB_URL: ${{ secrets.FIREBASE_DB_URL }}
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_EMAIL: ${{ secrets.FIREBASE_EMAIL }}
+          FIREBASE_PASSWORD: ${{ secrets.FIREBASE_PASSWORD }}
