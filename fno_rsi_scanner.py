@@ -108,6 +108,41 @@ IST = ZoneInfo("Asia/Kolkata")
 BASE_V3 = "https://api.upstox.com/v3"
 INSTRUMENTS_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
 
+# Curated minor-sector / theme map covering all NSE F&O stocks
+SECTOR_GROUPS = {
+    "Adani Group": ["ADANIENSOL", "ADANIENT", "ADANIGREEN", "ADANIPORTS", "ADANIPOWER", "AMBUJACEM"],
+    "Defence": ["BDL", "BEL", "COCHINSHIP", "DATAPATTNS", "HAL", "MAZDOCK", "SOLARINDS"],
+    "Railways": ["IRFC", "RVNL"],
+    "Infra": ["LT", "NBCC"],
+    "Wires & Cables": ["APARINDS", "KEI", "POLYCAB"],
+    "PSU Bank": ["BANKBARODA", "BANKINDIA", "CANBK", "INDIANB", "MAHABANK", "PNB", "SBIN", "UNIONBANK"],
+    "Pvt Bank": ["AUBANK", "AXISBANK", "BANDHANBNK", "CUB", "FEDERALBNK", "HDFCBANK", "ICICIBANK", "IDFCFIRSTB", "INDUSINDBK", "KARURVYSYA", "KOTAKBANK", "RBLBANK", "UJJIVANSFB", "YESBANK"],
+    "NBFC / Lending": ["ABCAPITAL", "BAJAJFINSV", "BAJFINANCE", "CHOLAFIN", "JIOFIN", "LICHSGFIN", "LTF", "MANAPPURAM", "MUTHOOTFIN", "PFC", "PNBHOUSING", "RECLTD", "SBICARD", "SHRIRAMFIN"],
+    "Capital Mkts": ["360ONE", "ANANDRATHI", "ANGELONE", "BSE", "CAMS", "CDSL", "HDFCAMC", "KFINTECH", "MCX", "MOTILALOFS", "NAM-INDIA"],
+    "Insurance": ["HDFCLIFE", "ICICIGI", "ICICILIFE", "LICI", "MFSL", "POLICYBZR", "SBILIFE"],
+    "IT": ["COFORGE", "HCLTECH", "INFY", "KPITTECH", "LTM", "MPHASIS", "OFSS", "PERSISTENT", "SAGILITY", "TATAELXSI", "TCS", "TECHM", "WIPRO"],
+    "EMS": ["AMBER", "DIXON", "KAYNES", "PGEL", "SYRMA"],
+    "Renewables": ["INOXWIND", "PREMIERENE", "SUZLON", "WAAREEENER"],
+    "Power": ["JSWENERGY", "NHPC", "NTPC", "POWERGRID", "TATAPOWER"],
+    "Power Equip / Cap Goods": ["ABB", "BHEL", "CGPOWER", "CUMMINSIND", "ENRIN", "GVT&D", "POWERINDIA", "SIEMENS"],
+    "Oil & Gas": ["BPCL", "GAIL", "HINDPETRO", "IOC", "OIL", "ONGC", "PETRONET", "RELIANCE"],
+    "Metals & Mining": ["APLAPOLLO", "COALINDIA", "HINDALCO", "HINDZINC", "JINDALSTEL", "JSWSTEEL", "NATIONALUM", "NMDC", "SAIL", "TATASTEEL", "VEDL"],
+    "Auto & EV": ["ASHOKLEY", "ATHERENERG", "BAJAJ-AUTO", "EICHERMOT", "FORCEMOT", "HEROMOTOCO", "HYUNDAI", "M&M", "MARUTI", "TMPV", "TVSMOTOR"],
+    "Auto Anc": ["BHARATFORG", "BOSCHLTD", "MOTHERSON", "SONACOMS", "TIINDIA", "UNOMINDA"],
+    "Pharma": ["ALKEM", "AUROPHARMA", "BIOCON", "CIPLA", "DIVISLAB", "DRREDDY", "GLENMARK", "LAURUSLABS", "LUPIN", "MANKIND", "SUNPHARMA", "TORNTPHARM", "ZYDUSLIFE"],
+    "Healthcare": ["APOLLOHOSP", "FORTIS", "MAXHEALTH"],
+    "FMCG": ["BRITANNIA", "COLPAL", "DABUR", "GODFRYPHLP", "GODREJCP", "HINDUNILVR", "ITC", "MARICO", "NESTLEIND", "PATANJALI", "RADICO", "TATACONSUM", "UNITDSPR", "VBL"],
+    "Retail / Lifestyle": ["DMART", "JUBLFOOD", "KALYANKJIL", "PAGEIND", "TITAN", "TRENT", "VMM"],
+    "Consumer Durables / Bldg": ["ASIANPAINT", "ASTRAL", "BLUESTARCO", "CROMPTON", "HAVELLS", "PIDILITIND", "SUPREMEIND", "VOLTAS"],
+    "New-Age Tech": ["ETERNAL", "NAUKRI", "NYKAA", "PAYTM", "SWIGGY"],
+    "Realty": ["DLF", "GODREJPROP", "LODHA", "OBEROIRLTY", "PHOENIXLTD", "PRESTIGE"],
+    "Cement": ["GRASIM", "SHREECEM", "ULTRACEMCO"],
+    "Chemicals": ["ACUTAAS", "COROMANDEL", "NAVINFLUOR", "PIIND", "SRF", "UPL"],
+    "Telecom": ["BHARTIARTL", "IDEA", "INDUSTOWER"],
+    "Ports / Logistics / Travel": ["CONCOR", "DELHIVERY", "GMRAIRPORT", "INDHOTEL", "INDIGO"],
+}
+SECTOR_MAP = {sym: sec for sec, syms in SECTOR_GROUPS.items() for sym in syms}
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
@@ -569,6 +604,9 @@ def snapshot_dict(boundary, positives, negatives, scanned, ts, breadth=None):
                "rt": fmt_ratio(r["green"], r["red"]), "rv": rv}
         if r["chg"] is not None:
             out["p"] = round(r["chg"], 2)
+        sec = SECTOR_MAP.get(r["symbol"])
+        if sec:
+            out["sec"] = sec
         return out
     out = {
         "date": boundary.strftime("%Y-%m-%d"),
