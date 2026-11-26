@@ -450,11 +450,18 @@ def fmt_rows(rows):
     return "\n".join(lines) if lines else "  (none)"
 
 
-def build_message(boundary, positives, negatives, scanned):
+def build_message(boundary, positives, negatives, scanned, breadth=None):
     head = f"{'No':>2}  {'Stock':<12} {'CumRSI':>8} {'Ratio':>5} {'Chg':>8}"
+    breadth_line = ""
+    if breadth:
+        parts = [f"Adv: <b>{breadth['adv']}</b>", f"Dec: <b>{breadth['dec']}</b>"]
+        if breadth["unch"]:
+            parts.append(f"Unch: <b>{breadth['unch']}</b>")
+        breadth_line = " | ".join(parts) + "\n"
     return (
         f"<b>F&amp;O Cumulative RSI - {boundary.strftime('%H:%M')}</b>  "
-        f"({scanned} stocks)\n\n"
+        f"({scanned} stocks)\n"
+        f"{breadth_line}\n"
         f"<b>Top {TOP_N} Positive</b>\n<pre>{head}\n{fmt_rows(positives)}</pre>\n"
         f"<b>Top {TOP_N} Negative</b>\n<pre>{head}\n{fmt_rows(negatives)}</pre>"
     )
@@ -473,6 +480,22 @@ def compute_rows(stocks, intraday, boundary):
         if res:
             rows.append(res)
     return rows
+
+
+def compute_breadth(rows):
+    """Counts advancing, declining, unchanged and missing-prev-close stocks."""
+    adv = dec = unch = na = 0
+    for r in rows:
+        chg = r["chg"]
+        if chg is None:
+            na += 1
+        elif chg > 0:
+            adv += 1
+        elif chg < 0:
+            dec += 1
+        else:
+            unch += 1
+    return {"adv": adv, "dec": dec, "unch": unch, "na": na}
 
 
 def pick_lists(rows):
@@ -538,7 +561,7 @@ def firebase_put(path, payload):
     return False
 
 
-def snapshot_dict(boundary, positives, negatives, scanned, ts):
+def snapshot_dict(boundary, positives, negatives, scanned, ts, breadth=None):
     def row(i, r):
         big, small = max(r["green"], r["red"]), min(r["green"], r["red"])
         rv = -1.0 if big == 0 else (9999.0 if small == 0 else round(big / small, 4))   # number used for sorting
@@ -547,7 +570,7 @@ def snapshot_dict(boundary, positives, negatives, scanned, ts):
         if r["chg"] is not None:
             out["p"] = round(r["chg"], 2)
         return out
-    return {
+    out = {
         "date": boundary.strftime("%Y-%m-%d"),
         "t": boundary.strftime("%H:%M"),
         "ts": int(ts),
@@ -555,9 +578,12 @@ def snapshot_dict(boundary, positives, negatives, scanned, ts):
         "pos": [row(i, r) for i, r in enumerate(positives, 1)],
         "neg": [row(i, r) for i, r in enumerate(negatives, 1)],
     }
+    if breadth is not None:
+        out.update(breadth)
+    return out
 
 
-def publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negatives, scanned):
+def publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negatives, scanned, breadth):
     if not firebase_enabled():
         return
     key_of = lambda b: b.strftime("%Y%m%d_%H%M")
@@ -571,16 +597,17 @@ def publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negative
             rows = compute_rows(stocks, intraday, b)
             if rows:
                 pos, neg = pick_lists(rows)
-                snaps[key_of(b)] = snapshot_dict(b, pos, neg, len(rows), b.timestamp() + RUN_DELAY_SECONDS)
+                br = compute_breadth(rows)
+                snaps[key_of(b)] = snapshot_dict(b, pos, neg, len(rows), b.timestamp() + RUN_DELAY_SECONDS, br)
             b += timedelta(minutes=CANDLE_MINUTES)
-        snaps[key_of(boundary)] = snapshot_dict(boundary, positives, negatives, scanned, time.time())
+        snaps[key_of(boundary)] = snapshot_dict(boundary, positives, negatives, scanned, time.time(), breadth)
         ok = firebase_put("scans", snaps)
         if ok:
             FB_STATE["published_date"] = today
         log.info("Website: uploaded %d blocks for the day (%s)", len(snaps), "ok" if ok else "FAILED, will retry next scan")
     else:
         ok = firebase_put(f"scans/{key_of(boundary)}",
-                          snapshot_dict(boundary, positives, negatives, scanned, time.time()))
+                          snapshot_dict(boundary, positives, negatives, scanned, time.time(), breadth))
         log.info("Website: block %s %s", boundary.strftime("%H:%M"), "uploaded" if ok else "FAILED")
 
 
@@ -648,15 +675,16 @@ def run_cycle(stocks, telegram=True):
                 debug_print(sym, intraday[k], CACHE.warm.get(k, []), boundary)
 
     positives, negatives = pick_lists(rows)
+    breadth = compute_breadth(rows)
 
-    msg = build_message(boundary, positives, negatives, len(rows))
+    msg = build_message(boundary, positives, negatives, len(rows), breadth)
     ok = send_telegram(msg) if telegram else None
-    log.info("Cycle %s done: %d stocks scanned, Telegram %s",
-             boundary.strftime("%H:%M"), len(rows),
+    log.info("Cycle %s done: %d stocks scanned (Adv %d / Dec %d / Unch %d), Telegram %s",
+             boundary.strftime("%H:%M"), len(rows), breadth["adv"], breadth["dec"], breadth["unch"],
              "skipped (start-up scan)" if ok is None else ("sent" if ok else "FAILED"))
 
     try:
-        publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negatives, len(rows))
+        publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negatives, len(rows), breadth)
     except Exception:
         log.exception("Website upload failed")      # never let the website break the Telegram alerts
     return "ok"
