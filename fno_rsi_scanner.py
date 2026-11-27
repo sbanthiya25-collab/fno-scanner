@@ -68,6 +68,7 @@ FIREBASE_EMAIL = _env("FIREBASE_EMAIL", FIREBASE_EMAIL)
 FIREBASE_PASSWORD = _env("FIREBASE_PASSWORD", FIREBASE_PASSWORD)
 
 STOP_AFTER = os.environ.get("STOP_AFTER", "")                         # "HH:MM" IST: exit once the next scan would be later than this. Empty = never stop.
+TELEGRAM_ENABLED = os.environ.get("TELEGRAM_ENABLED", "0") == "1"     # set to "1" (or True) to re-enable Telegram alerts
 SKIP_FIRST_TELEGRAM = os.environ.get("SKIP_FIRST_TELEGRAM") == "1"    # the start-up catch-up scan updates the website only
 EXIT_IF_NO_DATA = os.environ.get("EXIT_IF_NO_DATA") == "1"            # exit after 3 scans in a row with no market data (holiday)
 
@@ -715,11 +716,13 @@ def run_cycle(stocks, telegram=True):
     positives, negatives = pick_lists(rows)
     breadth = compute_breadth(rows)
 
-    msg = build_message(boundary, positives, negatives, len(rows), breadth)
-    ok = send_telegram(msg) if telegram else None
+    if TELEGRAM_ENABLED and telegram:
+        ok = send_telegram(build_message(boundary, positives, negatives, len(rows), breadth))
+        tg_status = "sent" if ok else "FAILED"
+    else:
+        tg_status = "off" if not TELEGRAM_ENABLED else "skipped (start-up scan)"
     log.info("Cycle %s done: %d stocks scanned (Adv %d / Dec %d / Unch %d), Telegram %s",
-             boundary.strftime("%H:%M"), len(rows), breadth["adv"], breadth["dec"], breadth["unch"],
-             "skipped (start-up scan)" if ok is None else ("sent" if ok else "FAILED"))
+             boundary.strftime("%H:%M"), len(rows), breadth["adv"], breadth["dec"], breadth["unch"], tg_status)
 
     try:
         publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negatives, len(rows), breadth)
@@ -740,11 +743,14 @@ def sleep_until(target):
 
 
 def main():
-    if any(v.startswith("PASTE_") for v in (UPSTOX_ACCESS_TOKEN, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)):
-        print("Please fill UPSTOX_ACCESS_TOKEN, TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID at the top of the file.")
+    if UPSTOX_ACCESS_TOKEN.startswith("PASTE_"):
+        print("Please fill UPSTOX_ACCESS_TOKEN at the top of the file.")
+        sys.exit(1)
+    if TELEGRAM_ENABLED and any(v.startswith("PASTE_") for v in (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)):
+        print("Please fill TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID at the top of the file.")
         sys.exit(1)
     if not firebase_enabled():
-        log.info("Firebase settings are not filled in -> website upload is OFF (Telegram still works).")
+        log.info("Firebase settings are not filled in -> website upload is OFF.")
 
     stocks, stocks_date = {}, None
 
@@ -775,7 +781,8 @@ def main():
         except Exception:
             log.exception("Cycle failed")
         if AUTH_FAILED.is_set():
-            send_telegram("Upstox access token is invalid or expired. Generate a new token and restart the script.")
+            if TELEGRAM_ENABLED:
+                send_telegram("Upstox access token is invalid or expired. Generate a new token and restart the script.")
             log.error("Upstox auth failed (401). Exiting.")
             sys.exit(1)
         if status == "nodata":
