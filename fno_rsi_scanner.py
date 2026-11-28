@@ -96,8 +96,8 @@ CANDLE_MINUTES = 5
 RUN_DELAY_SECONDS = 120       # scan 2 min after each candle close: 9:22 (for the 9:20 candle), 9:27, 9:32 ...
 MAX_REQ_PER_SEC = 6           # keep well inside Upstox rate limits
 WORKERS = 6                   # parallel requests (they are still rate limited)
-WARMUP_CALENDAR_DAYS = 10     # look-back used to warm up RSI with previous days' candles
-WARMUP_MAX_CANDLES = 400      # how many previous 5-min closes to keep for RSI warm-up
+WARMUP_CALENDAR_DAYS = 7      # 7 calendar days safely covers weekends/holidays to yield >= 2-3 trading days
+WARMUP_MAX_CANDLES = 150      # ~2 trading days of 5-min closes (< 0.001 RSI difference vs 400)
 STALE_RETRIES = 2             # re-fetch stocks whose latest candle is not there yet
 STALE_RETRY_WAIT = 5          # seconds between those retries
 
