@@ -96,8 +96,12 @@ CANDLE_MINUTES = 5
 RUN_DELAY_SECONDS = 120       # scan 2 min after each candle close: 9:22 (for the 9:20 candle), 9:27, 9:32 ...
 MAX_REQ_PER_SEC = 6           # keep well inside Upstox rate limits
 WORKERS = 6                   # parallel requests (they are still rate limited)
-WARMUP_CALENDAR_DAYS = 7      # 7 calendar days safely covers weekends/holidays to yield >= 2-3 trading days
+WARMUP_CALENDAR_DAYS = 7      # 7 calendar days safely covers weekends/holidays for prev_close
 WARMUP_MAX_CANDLES = 150      # ~2 trading days of 5-min closes (< 0.001 RSI difference vs 400)
+RVOL_LOOKBACK_DAYS = 8        # trading days for first 45-min average volume baseline
+RVOL_CALENDAR_DAYS = 18       # calendar days fetched once in morning to guarantee >= 8 trading days
+RVOL_WINDOW_MINUTES = 45      # 09:15 to 10:00 IST
+RVOL_MIN_RATIO = 4.0          # show RVOL only when >= 4x
 STALE_RETRIES = 2             # re-fetch stocks whose latest candle is not there yet
 STALE_RETRY_WAIT = 5          # seconds between those retries
 
@@ -242,7 +246,8 @@ def parse_candles(payload):
     for c in raw:
         try:
             ts = datetime.fromisoformat(c[0]).astimezone(IST)
-            out.append((ts, float(c[1]), float(c[2]), float(c[3]), float(c[4])))
+            vol = float(c[5]) if len(c) > 5 and c[5] is not None else 0.0
+            out.append((ts, float(c[1]), float(c[2]), float(c[3]), float(c[4]), vol))
         except (ValueError, TypeError, IndexError):
             continue
     out.sort(key=lambda x: x[0])
@@ -285,15 +290,25 @@ def fetch_intraday(key):
 
 
 def fetch_warmup(key, today):
-    """Closes of previous days' 5-minute candles (for RSI warm-up). None on failure."""
+    """Returns (warm_closes, avg_45m_vol) from previous days' 5-min candles. None on failure."""
     to_d = (today - timedelta(days=1)).isoformat()
-    from_d = (today - timedelta(days=WARMUP_CALENDAR_DAYS)).isoformat()
+    from_d = (today - timedelta(days=RVOL_CALENDAR_DAYS)).isoformat()
     url = f"{BASE_V3}/historical-candle/{quote(key, safe='')}/minutes/{CANDLE_MINUTES}/{to_d}/{from_d}"
     payload = api_get(url)
     if payload is None:
         return None
     candles = [c for c in parse_candles(payload) if c[0].date() < today]
-    return [c[4] for c in candles][-WARMUP_MAX_CANDLES:]
+    rvol_cutoff = (datetime.combine(today, MARKET_OPEN) + timedelta(minutes=RVOL_WINDOW_MINUTES)).time()
+    vol_by_day = {}
+    for c in candles:
+        if MARKET_OPEN <= c[0].time() < rvol_cutoff:
+            d = c[0].date()
+            vol_by_day[d] = vol_by_day.get(d, 0.0) + c[5]
+    recent_days = sorted(vol_by_day)[-RVOL_LOOKBACK_DAYS:]
+    avg_45m_vol = (sum(vol_by_day[d] for d in recent_days) / len(recent_days)) if recent_days else None
+    if avg_45m_vol is not None and avg_45m_vol <= 0:
+        avg_45m_vol = None
+    return [c[4] for c in candles][-WARMUP_MAX_CANDLES:], avg_45m_vol
 
 
 def fetch_prev_close(key, today):
@@ -314,6 +329,7 @@ class DayCache:
     def __init__(self):
         self.date = None
         self.warm = {}          # key -> list of previous closes
+        self.avg_vol_45m = {}   # key -> average first-45m volume over last RVOL_LOOKBACK_DAYS trading days
         self.prev_close = {}    # key -> float
 
 
@@ -322,14 +338,14 @@ CACHE = DayCache()
 
 def ensure_daily_cache(stocks, today):
     if CACHE.date != today:
-        CACHE.date, CACHE.warm, CACHE.prev_close = today, {}, {}
+        CACHE.date, CACHE.warm, CACHE.avg_vol_45m, CACHE.prev_close = today, {}, {}, {}
     need_warm = [k for k in stocks if k not in CACHE.warm]
     need_prev = [k for k in stocks if k not in CACHE.prev_close]
     if need_warm:
-        log.info("Fetching RSI warm-up history for %d stocks ...", len(need_warm))
+        log.info("Fetching RSI warm-up & 8-day 45m volume history for %d stocks ...", len(need_warm))
         for k, v in fetch_many(fetch_warmup, need_warm, today).items():
             if v is not None:
-                CACHE.warm[k] = v
+                CACHE.warm[k], CACHE.avg_vol_45m[k] = v
     if need_prev:
         log.info("Fetching previous close for %d stocks ...", len(need_prev))
         for k, v in fetch_many(fetch_prev_close, need_prev, today).items():
@@ -382,8 +398,8 @@ def signed_value(r):
     return 0.0
 
 
-def analyse(sym, today_candles, warm_closes, prev_close, boundary):
-    """Session cumulative RSI + green/red stats using only COMPLETED candles."""
+def analyse(sym, today_candles, warm_closes, prev_close, avg_45m_vol, boundary):
+    """Session cumulative RSI + green/red stats + first-45m RVOL using only COMPLETED candles."""
     done = [
         c for c in today_candles
         if c[0].date() == boundary.date()
@@ -409,6 +425,15 @@ def analyse(sym, today_candles, warm_closes, prev_close, boundary):
     last_close = done[-1][4]
     chg = (last_close / prev_close - 1.0) * 100.0 if prev_close else None
 
+    open_dt = datetime.combine(boundary.date(), MARKET_OPEN, IST)
+    rvol_end = open_dt + timedelta(minutes=RVOL_WINDOW_MINUTES)
+    rvol = None
+    if boundary >= rvol_end and avg_45m_vol and avg_45m_vol > 0:
+        vol_45m = sum(c[5] for c in done if open_dt <= c[0] < rvol_end)
+        ratio = vol_45m / avg_45m_vol
+        if ratio >= RVOL_MIN_RATIO:
+            rvol = int(ratio + 0.5)
+
     return {
         "symbol": sym,
         "cum_rsi": cum,
@@ -417,6 +442,7 @@ def analyse(sym, today_candles, warm_closes, prev_close, boundary):
         "red": red,
         "chg": chg,
         "last_close": last_close,
+        "rvol": rvol,
     }
 
 
@@ -512,7 +538,8 @@ def compute_rows(stocks, intraday, boundary):
         candles = intraday.get(k)
         if not candles:
             continue
-        res = analyse(sym, candles, CACHE.warm.get(k, []), CACHE.prev_close.get(k), boundary)
+        res = analyse(sym, candles, CACHE.warm.get(k, []), CACHE.prev_close.get(k),
+                      CACHE.avg_vol_45m.get(k), boundary)
         if res:
             rows.append(res)
     return rows
@@ -608,6 +635,8 @@ def snapshot_dict(boundary, positives, negatives, scanned, ts, breadth=None):
         sec = SECTOR_MAP.get(r["symbol"])
         if sec:
             out["sec"] = sec
+        if i <= 5 and r.get("rvol") is not None:
+            out["rv45"] = r["rvol"]
         return out
     out = {
         "date": boundary.strftime("%Y-%m-%d"),
