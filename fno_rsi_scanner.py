@@ -311,8 +311,38 @@ def fetch_warmup(key, today):
     return [c[4] for c in candles][-WARMUP_MAX_CANDLES:], avg_45m_vol
 
 
+def fetch_prev_closes_batch(keys, today):
+    """Fetches previous trading day's close for up to 500 stocks per call via v3 OHLC."""
+    out = {}
+    key_set = set(keys)
+    for i in range(0, len(keys), 500):
+        chunk = keys[i:i + 500]
+        url = f"{BASE_V3}/market-quote/ohlc?instrument_key={quote(','.join(chunk), safe=',')}&interval=1d"
+        payload = api_get(url)
+        data = (payload or {}).get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            continue
+        for dict_key, item in data.items():
+            if not isinstance(item, dict):
+                continue
+            tok = item.get("instrument_token") or dict_key
+            if tok not in key_set:
+                continue
+            prev = item.get("prev_ohlc")
+            if not isinstance(prev, dict):
+                continue
+            try:
+                ts_ms = float(prev["ts"])
+                close = float(prev["close"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if close > 0 and datetime.fromtimestamp(ts_ms / 1000.0, IST).date() < today:
+                out[tok] = close
+    return out
+
+
 def fetch_prev_close(key, today):
-    """Previous trading day's closing price from daily candles. None on failure."""
+    """Fallback: previous trading day's closing price from daily candles. None on failure."""
     to_d = (today - timedelta(days=1)).isoformat()
     from_d = (today - timedelta(days=WARMUP_CALENDAR_DAYS)).isoformat()
     url = f"{BASE_V3}/historical-candle/{quote(key, safe='')}/days/1/{to_d}/{from_d}"
@@ -347,10 +377,14 @@ def ensure_daily_cache(stocks, today):
             if v is not None:
                 CACHE.warm[k], CACHE.avg_vol_45m[k] = v
     if need_prev:
-        log.info("Fetching previous close for %d stocks ...", len(need_prev))
-        for k, v in fetch_many(fetch_prev_close, need_prev, today).items():
-            if v is not None:
-                CACHE.prev_close[k] = v
+        log.info("Fetching previous close in batch for %d stocks ...", len(need_prev))
+        CACHE.prev_close.update(fetch_prev_closes_batch(need_prev, today))
+        missing_prev = [k for k in need_prev if k not in CACHE.prev_close]
+        if missing_prev:
+            log.info("Falling back to daily candles for %d stocks without batch prev_close ...", len(missing_prev))
+            for k, v in fetch_many(fetch_prev_close, missing_prev, today).items():
+                if v is not None:
+                    CACHE.prev_close[k] = v
 
 
 # =============================================================================
