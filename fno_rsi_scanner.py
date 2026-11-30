@@ -658,34 +658,77 @@ def firebase_put(path, payload):
     return False
 
 
-def snapshot_dict(boundary, positives, negatives, scanned, ts, breadth=None):
-    def row(i, r):
-        big, small = max(r["green"], r["red"]), min(r["green"], r["red"])
-        rv = -1.0 if big == 0 else (9999.0 if small == 0 else round(big / small, 4))   # number used for sorting
-        out = {"n": i, "s": r["symbol"], "c": round(r["cum_rsi"], 1),
-               "rt": fmt_ratio(r["green"], r["red"]), "rv": rv}
-        if r["chg"] is not None:
-            out["p"] = round(r["chg"], 2)
+def _row_dict(i, r, include_sec=True):
+    big, small = max(r["green"], r["red"]), min(r["green"], r["red"])
+    rv = -1.0 if big == 0 else (9999.0 if small == 0 else round(big / small, 4))   # number used for sorting
+    out = {"n": i, "s": r["symbol"], "c": round(r["cum_rsi"], 1),
+           "rt": fmt_ratio(r["green"], r["red"]), "rv": rv}
+    if r["chg"] is not None:
+        out["p"] = round(r["chg"], 2)
+    if include_sec:
         sec = SECTOR_MAP.get(r["symbol"])
         if sec:
             out["sec"] = sec
-        if i <= 5 and r.get("rvol") is not None:
-            out["rv45"] = r["rvol"]
+    if i <= 5 and r.get("rvol") is not None:
+        out["rv45"] = r["rvol"]
+    return out
+
+
+def build_sectors_summary(rows):
+    """Top 5 positive (highest avg CumRSI) and top 5 negative (weak -> weakest avg CumRSI) sectors."""
+    by_sec = {}
+    for r in rows:
+        sec = SECTOR_MAP.get(r["symbol"])
+        if sec:
+            by_sec.setdefault(sec, []).append(r)
+
+    pos_secs, neg_secs = [], []
+    for sec, items in by_sec.items():
+        avg_cum = sum(r["cum_rsi"] for r in items) / len(items)
+        chgs = [r["chg"] for r in items if r["chg"] is not None]
+        entry = {"name": sec, "avg": round(avg_cum, 1), "n": len(items), "items": items}
+        if chgs:
+            entry["chg"] = round(sum(chgs) / len(chgs), 2)
+        if avg_cum > 0:
+            pos_secs.append(entry)
+        elif avg_cum < 0:
+            neg_secs.append(entry)
+
+    pos_top = sorted(pos_secs, key=lambda x: -x["avg"])[:5]
+    neg_top = sorted(neg_secs, key=lambda x: -x["avg"])[-5:]   # weak -> weakest
+
+    def pack(sec_list, is_pos):
+        out = []
+        for s in sec_list:
+            key_fn = (lambda r: -r["cum_rsi"]) if is_pos else (lambda r: r["avg_rsi"])
+            ranked = sorted(s["items"], key=key_fn)[:TOP_N]
+            d = {"name": s["name"], "avg": s["avg"], "n": s["n"],
+                 "rows": [_row_dict(i, r, include_sec=False) for i, r in enumerate(ranked, 1)]}
+            if "chg" in s:
+                d["chg"] = s["chg"]
+            out.append(d)
         return out
+
+    return {"pos": pack(pos_top, True), "neg": pack(neg_top, False)}
+
+
+def snapshot_dict(boundary, positives, negatives, scanned, ts, breadth=None, sectors=None):
     out = {
         "date": boundary.strftime("%Y-%m-%d"),
         "t": boundary.strftime("%H:%M"),
         "ts": int(ts),
         "total": scanned,
-        "pos": [row(i, r) for i, r in enumerate(positives, 1)],
-        "neg": [row(i, r) for i, r in enumerate(negatives, 1)],
+        "pos": [_row_dict(i, r) for i, r in enumerate(positives, 1)],
+        "neg": [_row_dict(i, r) for i, r in enumerate(negatives, 1)],
     }
     if breadth is not None:
         out.update(breadth)
+    if sectors is not None:
+        out["secs"] = sectors
     return out
 
 
-def publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negatives, scanned, breadth):
+def publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negatives, scanned, breadth, sectors):
     if not firebase_enabled():
         return
     key_of = lambda b: b.strftime("%Y%m%d_%H%M")
@@ -702,14 +745,14 @@ def publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negative
                 br = compute_breadth(rows)
                 snaps[key_of(b)] = snapshot_dict(b, pos, neg, len(rows), b.timestamp() + RUN_DELAY_SECONDS, br)
             b += timedelta(minutes=CANDLE_MINUTES)
-        snaps[key_of(boundary)] = snapshot_dict(boundary, positives, negatives, scanned, time.time(), breadth)
+        snaps[key_of(boundary)] = snapshot_dict(boundary, positives, negatives, scanned, time.time(), breadth, sectors)
         ok = firebase_put("scans", snaps)
         if ok:
             FB_STATE["published_date"] = today
         log.info("Website: uploaded %d blocks for the day (%s)", len(snaps), "ok" if ok else "FAILED, will retry next scan")
     else:
         ok = firebase_put(f"scans/{key_of(boundary)}",
-                          snapshot_dict(boundary, positives, negatives, scanned, time.time(), breadth))
+                          snapshot_dict(boundary, positives, negatives, scanned, time.time(), breadth, sectors))
         log.info("Website: block %s %s", boundary.strftime("%H:%M"), "uploaded" if ok else "FAILED")
 
 
@@ -788,7 +831,8 @@ def run_cycle(stocks, telegram=True):
              boundary.strftime("%H:%M"), len(rows), breadth["adv"], breadth["dec"], breadth["unch"], tg_status)
 
     try:
-        publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negatives, len(rows), breadth)
+        sectors = build_sectors_summary(rows)
+        publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negatives, len(rows), breadth, sectors)
     except Exception:
         log.exception("Website upload failed")      # never let the website break the Telegram alerts
     return "ok"
