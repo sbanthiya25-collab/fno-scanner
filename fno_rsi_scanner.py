@@ -5,8 +5,8 @@ F&O Session Cumulative RSI Scanner  (Upstox -> Telegram)
 What it does
 ------------
 * Builds the list of all NSE F&O stocks from Upstox's instrument file.
-* 2 minutes after every 5-minute candle close (9:22, 9:27 ... 15:32 IST; the 9:22 scan
-  uses the candle that closed at 9:20) it fetches today's
+* 15 seconds after every 5-minute candle close (9:20:15, 9:25:15 ... 15:30:15 IST;
+  the 9:20:15 scan uses the candle that closed at 9:20) it fetches today's
   5-minute candles for every stock, computes RSI(14) (Wilder, same as
   TradingView ta.rsi) and the SESSION CUMULATIVE RSI:
         RSI > 50  -> +RSI is added
@@ -17,7 +17,7 @@ What it does
   green/red ratio.
 * Sends the top 10 positive and top 10 negative cumulative-RSI stocks to Telegram:
         Serial, Stock, Cumulative RSI, Green/Red ratio, % change vs prev close
-* Works if started mid-day (e.g. 9:42): it pulls the whole day so far and
+* Works if started mid-day (e.g. 9:41): it pulls the whole day so far and
   recomputes everything from 9:15.
 
 Install:   pip install requests
@@ -93,7 +93,7 @@ CUM_MODE = "raw"
 DEBUG_SYMBOL = ""
 CANDLE_MINUTES = 5
 
-RUN_DELAY_SECONDS = 120       # scan 2 min after each candle close: 9:22 (for the 9:20 candle), 9:27, 9:32 ...
+RUN_DELAY_SECONDS = 15        # scan 15s after each candle close: 9:20:15 (for the 9:20 candle), 9:25:15 ...
 MAX_REQ_PER_SEC = 6           # keep well inside Upstox rate limits
 WORKERS = 6                   # parallel requests (they are still rate limited)
 WARMUP_CALENDAR_DAYS = 7      # 7 calendar days safely covers weekends/holidays for prev_close
