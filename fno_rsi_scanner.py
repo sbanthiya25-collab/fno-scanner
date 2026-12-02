@@ -101,7 +101,6 @@ WARMUP_MAX_CANDLES = 150      # ~2 trading days of 5-min closes (< 0.001 RSI dif
 RVOL_LOOKBACK_DAYS = 8        # trading days for first 45-min average volume baseline
 RVOL_CALENDAR_DAYS = 18       # calendar days fetched once in morning to guarantee >= 8 trading days
 RVOL_WINDOW_MINUTES = 45      # 09:15 to 10:00 IST
-RVOL_MIN_RATIO = 4.0          # show RVOL only when >= 4x
 STALE_RETRIES = 2             # re-fetch stocks whose latest candle is not there yet
 STALE_RETRY_WAIT = 5          # seconds between those retries
 
@@ -466,9 +465,7 @@ def analyse(sym, today_candles, warm_closes, prev_close, avg_45m_vol, boundary):
     rvol = None
     if boundary >= rvol_end and avg_45m_vol and avg_45m_vol > 0:
         vol_45m = sum(c[5] for c in done if open_dt <= c[0] < rvol_end)
-        ratio = vol_45m / avg_45m_vol
-        if ratio >= RVOL_MIN_RATIO:
-            rvol = int(ratio + 0.5)
+        rvol = round(vol_45m / avg_45m_vol, 1)
 
     # From 10:00 onward, keep only stocks that stayed > first-10m high (pos) or < first-10m low (neg)
     filter_start = datetime.combine(boundary.date(), ORB_FILTER_START, IST)
@@ -694,7 +691,7 @@ def _row_dict(i, r, include_sec=True):
         sec = SECTOR_MAP.get(r["symbol"])
         if sec:
             out["sec"] = sec
-    if i <= 5 and r.get("rvol") is not None:
+    if r.get("rvol") is not None:
         out["rv45"] = r["rvol"]
     return out
 
