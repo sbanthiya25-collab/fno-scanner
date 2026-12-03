@@ -73,6 +73,7 @@ SKIP_FIRST_TELEGRAM = os.environ.get("SKIP_FIRST_TELEGRAM") == "1"    # the star
 EXIT_IF_NO_DATA = os.environ.get("EXIT_IF_NO_DATA") == "1"            # exit after 3 scans in a row with no market data (holiday)
 
 RSI_LENGTH = 14
+VOL_SMA_LENGTH = 20
 TOP_N = 10
 
 # Ratio = bigger candle count / smaller candle count. With True, a letter shows which colour is bigger:
@@ -289,7 +290,7 @@ def fetch_intraday(key):
 
 
 def fetch_warmup(key, today):
-    """Returns (warm_closes, avg_45m_vol) from previous days' 5-min candles. None on failure."""
+    """Returns (warm_closes, warm_vols, avg_45m_vol) from previous days' 5-min candles. None on failure."""
     to_d = (today - timedelta(days=1)).isoformat()
     from_d = (today - timedelta(days=RVOL_CALENDAR_DAYS)).isoformat()
     url = f"{BASE_V3}/historical-candle/{quote(key, safe='')}/minutes/{CANDLE_MINUTES}/{to_d}/{from_d}"
@@ -307,7 +308,9 @@ def fetch_warmup(key, today):
     avg_45m_vol = (sum(vol_by_day[d] for d in recent_days) / len(recent_days)) if recent_days else None
     if avg_45m_vol is not None and avg_45m_vol <= 0:
         avg_45m_vol = None
-    return [c[4] for c in candles][-WARMUP_MAX_CANDLES:], avg_45m_vol
+    warm_closes = [c[4] for c in candles][-WARMUP_MAX_CANDLES:]
+    warm_vols = [c[5] for c in candles][-(VOL_SMA_LENGTH - 1):]
+    return warm_closes, warm_vols, avg_45m_vol
 
 
 def fetch_prev_closes_batch(keys, today):
@@ -358,6 +361,7 @@ class DayCache:
     def __init__(self):
         self.date = None
         self.warm = {}          # key -> list of previous closes
+        self.warm_vol = {}      # key -> last (VOL_SMA_LENGTH - 1) previous candle volumes
         self.avg_vol_45m = {}   # key -> average first-45m volume over last RVOL_LOOKBACK_DAYS trading days
         self.prev_close = {}    # key -> float
 
@@ -367,14 +371,14 @@ CACHE = DayCache()
 
 def ensure_daily_cache(stocks, today):
     if CACHE.date != today:
-        CACHE.date, CACHE.warm, CACHE.avg_vol_45m, CACHE.prev_close = today, {}, {}, {}
+        CACHE.date, CACHE.warm, CACHE.warm_vol, CACHE.avg_vol_45m, CACHE.prev_close = today, {}, {}, {}, {}
     need_warm = [k for k in stocks if k not in CACHE.warm]
     need_prev = [k for k in stocks if k not in CACHE.prev_close]
     if need_warm:
-        log.info("Fetching RSI warm-up & 8-day 45m volume history for %d stocks ...", len(need_warm))
+        log.info("Fetching RSI warm-up & volume history for %d stocks ...", len(need_warm))
         for k, v in fetch_many(fetch_warmup, need_warm, today).items():
             if v is not None:
-                CACHE.warm[k], CACHE.avg_vol_45m[k] = v
+                CACHE.warm[k], CACHE.warm_vol[k], CACHE.avg_vol_45m[k] = v
     if need_prev:
         log.info("Fetching previous close in batch for %d stocks ...", len(need_prev))
         CACHE.prev_close.update(fetch_prev_closes_batch(need_prev, today))
@@ -431,8 +435,8 @@ def signed_value(r):
     return 0.0
 
 
-def analyse(sym, today_candles, warm_closes, prev_close, avg_45m_vol, boundary):
-    """Session cumulative RSI + green/red stats + first-45m RVOL using only COMPLETED candles."""
+def analyse(sym, today_candles, warm_closes, warm_vols, prev_close, avg_45m_vol, boundary):
+    """Session cumulative RSI + liquidity (signed 20-SMA vol mult) + green/red + RVOL."""
     done = [
         c for c in today_candles
         if c[0].date() == boundary.date()
@@ -449,6 +453,26 @@ def analyse(sym, today_candles, warm_closes, prev_close, avg_45m_vol, boundary):
         if r is None:           # not enough history -> treated as 0 (like nz() in Pine)
             continue
         cum += signed_value(r)
+
+    # Session Liquidity: sum of +/- (candle volume / 20-SMA volume) for green/red candles
+    vols = list(warm_vols) + [c[5] for c in done]
+    n_warm = len(warm_vols)
+    win_sum = sum(vols[:VOL_SMA_LENGTH - 1]) if len(vols) >= VOL_SMA_LENGTH else 0.0
+    liq = 0.0
+    for idx, c in enumerate(done):
+        vi = n_warm + idx
+        v_cur = vols[vi]
+        if vi >= VOL_SMA_LENGTH - 1:
+            win_sum += v_cur
+            if vi >= VOL_SMA_LENGTH:
+                win_sum -= vols[vi - VOL_SMA_LENGTH]
+            sma20 = win_sum / VOL_SMA_LENGTH
+            if sma20 > 0:
+                mult = v_cur / sma20
+                if c[4] > c[1]:
+                    liq += mult
+                elif c[4] < c[1]:
+                    liq -= mult
 
     valid = [r for r in rsis if r is not None]
     avg_rsi = sum(valid) / len(valid) if valid else 50.0    # used only to order the negative list
@@ -468,6 +492,7 @@ def analyse(sym, today_candles, warm_closes, prev_close, avg_45m_vol, boundary):
     return {
         "symbol": sym,
         "cum_rsi": cum,
+        "liq": liq,
         "avg_rsi": avg_rsi,
         "green": green,
         "red": red,
@@ -569,8 +594,8 @@ def compute_rows(stocks, intraday, boundary):
         candles = intraday.get(k)
         if not candles:
             continue
-        res = analyse(sym, candles, CACHE.warm.get(k, []), CACHE.prev_close.get(k),
-                      CACHE.avg_vol_45m.get(k), boundary)
+        res = analyse(sym, candles, CACHE.warm.get(k, []), CACHE.warm_vol.get(k, []),
+                      CACHE.prev_close.get(k), CACHE.avg_vol_45m.get(k), boundary)
         if res:
             rows.append(res)
     return rows
@@ -598,6 +623,12 @@ def pick_lists(rows):
     # session RSI (the really weak ones), weakest first. The cumulative RSI shown is unchanged.
     negatives = sorted((r for r in rows if r["cum_rsi"] < 0), key=lambda r: r["avg_rsi"])[:TOP_N]
     return positives, negatives
+
+
+def pick_liquidity_lists(rows):
+    liq_pos = sorted((r for r in rows if r["liq"] > 0), key=lambda r: -r["liq"])[:TOP_N]
+    liq_neg = sorted((r for r in rows if r["liq"] < 0), key=lambda r: r["liq"])[:TOP_N]
+    return liq_pos, liq_neg
 
 
 # =============================================================================
@@ -655,10 +686,10 @@ def firebase_put(path, payload):
     return False
 
 
-def _row_dict(i, r):
+def _row_dict(i, r, val_key="cum_rsi"):
     big, small = max(r["green"], r["red"]), min(r["green"], r["red"])
     rv = -1.0 if big == 0 else (9999.0 if small == 0 else round(big / small, 4))   # number used for sorting
-    out = {"n": i, "s": r["symbol"], "c": round(r["cum_rsi"], 1),
+    out = {"n": i, "s": r["symbol"], "c": round(r[val_key], 1),
            "rt": fmt_ratio(r["green"], r["red"]), "rv": rv}
     if r["chg"] is not None:
         out["p"] = round(r["chg"], 2)
@@ -670,7 +701,7 @@ def _row_dict(i, r):
     return out
 
 
-def snapshot_dict(boundary, positives, negatives, scanned, ts, breadth=None):
+def snapshot_dict(boundary, positives, negatives, scanned, ts, breadth=None, liq_lists=None):
     out = {
         "date": boundary.strftime("%Y-%m-%d"),
         "t": boundary.strftime("%H:%M"),
@@ -681,10 +712,16 @@ def snapshot_dict(boundary, positives, negatives, scanned, ts, breadth=None):
     }
     if breadth is not None:
         out.update(breadth)
+    if liq_lists is not None:
+        lpos, lneg = liq_lists
+        out["liq"] = {
+            "pos": [_row_dict(i, r, "liq") for i, r in enumerate(lpos, 1)],
+            "neg": [_row_dict(i, r, "liq") for i, r in enumerate(lneg, 1)],
+        }
     return out
 
 
-def publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negatives, scanned, breadth):
+def publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negatives, scanned, breadth, liq_lists):
     if not firebase_enabled():
         return
     key_of = lambda b: b.strftime("%Y%m%d_%H%M")
@@ -699,16 +736,17 @@ def publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negative
             if rows:
                 pos, neg = pick_lists(rows)
                 br = compute_breadth(rows)
-                snaps[key_of(b)] = snapshot_dict(b, pos, neg, len(rows), b.timestamp() + RUN_DELAY_SECONDS, br)
+                ll = pick_liquidity_lists(rows)
+                snaps[key_of(b)] = snapshot_dict(b, pos, neg, len(rows), b.timestamp() + RUN_DELAY_SECONDS, br, ll)
             b += timedelta(minutes=CANDLE_MINUTES)
-        snaps[key_of(boundary)] = snapshot_dict(boundary, positives, negatives, scanned, time.time(), breadth)
+        snaps[key_of(boundary)] = snapshot_dict(boundary, positives, negatives, scanned, time.time(), breadth, liq_lists)
         ok = firebase_put("scans", snaps)
         if ok:
             FB_STATE["published_date"] = today
         log.info("Website: uploaded %d blocks for the day (%s)", len(snaps), "ok" if ok else "FAILED, will retry next scan")
     else:
         ok = firebase_put(f"scans/{key_of(boundary)}",
-                          snapshot_dict(boundary, positives, negatives, scanned, time.time(), breadth))
+                          snapshot_dict(boundary, positives, negatives, scanned, time.time(), breadth, liq_lists))
         log.info("Website: block %s %s", boundary.strftime("%H:%M"), "uploaded" if ok else "FAILED")
 
 
@@ -787,7 +825,8 @@ def run_cycle(stocks, telegram=True):
              boundary.strftime("%H:%M"), len(rows), breadth["adv"], breadth["dec"], breadth["unch"], tg_status)
 
     try:
-        publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negatives, len(rows), breadth)
+        liq_lists = pick_liquidity_lists(rows)
+        publish_to_firebase(stocks, intraday, boundary, open_dt, positives, negatives, len(rows), breadth, liq_lists)
     except Exception:
         log.exception("Website upload failed")      # never let the website break the Telegram alerts
     return "ok"
