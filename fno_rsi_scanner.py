@@ -113,6 +113,9 @@ IST = ZoneInfo("Asia/Kolkata")
 BASE_V3 = "https://api.upstox.com/v3"
 INSTRUMENTS_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
 
+# Stocks to exclude completely from the F&O scanner
+EXCLUDED_SYMBOLS = {"IDEA", "YESBANK"}
+
 # Curated minor-sector / theme map covering all NSE F&O stocks
 SECTOR_GROUPS = {
     "Adani Group": ["ADANIENSOL", "ADANIENT", "ADANIGREEN", "ADANIPORTS", "ADANIPOWER", "AMBUJACEM"],
@@ -121,7 +124,7 @@ SECTOR_GROUPS = {
     "Infra": ["LT", "NBCC"],
     "Wires & Cables": ["APARINDS", "KEI", "POLYCAB"],
     "PSU Bank": ["BANKBARODA", "BANKINDIA", "CANBK", "INDIANB", "MAHABANK", "PNB", "SBIN", "UNIONBANK"],
-    "Pvt Bank": ["AUBANK", "AXISBANK", "BANDHANBNK", "CUB", "FEDERALBNK", "HDFCBANK", "ICICIBANK", "IDFCFIRSTB", "INDUSINDBK", "KARURVYSYA", "KOTAKBANK", "RBLBANK", "UJJIVANSFB", "YESBANK"],
+    "Pvt Bank": ["AUBANK", "AXISBANK", "BANDHANBNK", "CUB", "FEDERALBNK", "HDFCBANK", "ICICIBANK", "IDFCFIRSTB", "INDUSINDBK", "KARURVYSYA", "KOTAKBANK", "RBLBANK", "UJJIVANSFB"],
     "NBFC / Lending": ["ABCAPITAL", "BAJAJFINSV", "BAJFINANCE", "CHOLAFIN", "JIOFIN", "LICHSGFIN", "LTF", "MANAPPURAM", "MUTHOOTFIN", "PFC", "PNBHOUSING", "RECLTD", "SBICARD", "SHRIRAMFIN"],
     "Capital Mkts": ["360ONE", "ANANDRATHI", "ANGELONE", "BSE", "CAMS", "CDSL", "HDFCAMC", "KFINTECH", "MCX", "MOTILALOFS", "NAM-INDIA"],
     "Insurance": ["HDFCLIFE", "ICICIGI", "ICICILIFE", "LICI", "MFSL", "POLICYBZR", "SBILIFE"],
@@ -143,7 +146,7 @@ SECTOR_GROUPS = {
     "Realty": ["DLF", "GODREJPROP", "LODHA", "OBEROIRLTY", "PHOENIXLTD", "PRESTIGE"],
     "Cement": ["GRASIM", "SHREECEM", "ULTRACEMCO"],
     "Chemicals": ["ACUTAAS", "COROMANDEL", "NAVINFLUOR", "PIIND", "SRF", "UPL"],
-    "Telecom": ["BHARTIARTL", "IDEA", "INDUSTOWER"],
+    "Telecom": ["BHARTIARTL", "INDUSTOWER"],
     "Ports / Logistics / Travel": ["CONCOR", "DELHIVERY", "GMRAIRPORT", "INDHOTEL", "INDIGO"],
 }
 SECTOR_MAP = {sym: sec for sec, syms in SECTOR_GROUPS.items() for sym in syms}
@@ -276,7 +279,7 @@ def load_fno_stocks():
             and ins.get("underlying_type") == "EQUITY"
         ):
             key, sym = ins.get("underlying_key"), ins.get("underlying_symbol")
-            if key and sym:
+            if key and sym and sym not in EXCLUDED_SYMBOLS:
                 stocks[key] = sym
     log.info("Found %d F&O stocks", len(stocks))
     return stocks
