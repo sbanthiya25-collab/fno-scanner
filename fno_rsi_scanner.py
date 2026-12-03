@@ -107,8 +107,6 @@ STALE_RETRY_WAIT = 5          # seconds between those retries
 MARKET_OPEN = dtime(9, 15)
 FIRST_RUN = dtime(9, 20)      # first candle closes at 9:20
 MARKET_CLOSE = dtime(15, 30)
-OPEN_RANGE_MINUTES = 10       # first 10 minutes (09:15 to 09:25 IST)
-ORB_FILTER_START = dtime(10, 0)  # from 10:00 candle onward, stocks must stay beyond first 10m range
 
 IST = ZoneInfo("Asia/Kolkata")
 BASE_V3 = "https://api.upstox.com/v3"
@@ -467,21 +465,6 @@ def analyse(sym, today_candles, warm_closes, prev_close, avg_45m_vol, boundary):
         vol_45m = sum(c[5] for c in done if open_dt <= c[0] < rvol_end)
         rvol = round(vol_45m / avg_45m_vol, 1)
 
-    # From 10:00 onward, keep only stocks that stayed > first-10m high (pos) or < first-10m low (neg)
-    filter_start = datetime.combine(boundary.date(), ORB_FILTER_START, IST)
-    pos_ok = neg_ok = True
-    if boundary >= filter_start:
-        orb_end = open_dt + timedelta(minutes=OPEN_RANGE_MINUTES)
-        f10 = [c for c in done if open_dt <= c[0] < orb_end]
-        after = [c for c in done if c[0] + timedelta(minutes=CANDLE_MINUTES) >= filter_start]
-        if f10 and after:
-            f10_high = max(c[2] for c in f10)
-            f10_low = min(c[3] for c in f10)
-            pos_ok = all(c[4] > f10_high for c in after)
-            neg_ok = all(c[4] < f10_low for c in after)
-        else:
-            pos_ok = neg_ok = False
-
     return {
         "symbol": sym,
         "cum_rsi": cum,
@@ -491,8 +474,6 @@ def analyse(sym, today_candles, warm_closes, prev_close, avg_45m_vol, boundary):
         "chg": chg,
         "last_close": last_close,
         "rvol": rvol,
-        "pos_ok": pos_ok,
-        "neg_ok": neg_ok,
     }
 
 
@@ -612,16 +593,10 @@ def compute_breadth(rows):
 
 
 def pick_lists(rows):
-    positives = sorted(
-        (r for r in rows if r["cum_rsi"] > 0 and r.get("pos_ok", True)),
-        key=lambda r: -r["cum_rsi"],
-    )[:TOP_N]
+    positives = sorted((r for r in rows if r["cum_rsi"] > 0), key=lambda r: -r["cum_rsi"])[:TOP_N]
     # Negative list: among stocks with a negative cumulative RSI, the TOP_N with the LOWEST average
     # session RSI (the really weak ones), weakest first. The cumulative RSI shown is unchanged.
-    negatives = sorted(
-        (r for r in rows if r["cum_rsi"] < 0 and r.get("neg_ok", True)),
-        key=lambda r: r["avg_rsi"],
-    )[:TOP_N]
+    negatives = sorted((r for r in rows if r["cum_rsi"] < 0), key=lambda r: r["avg_rsi"])[:TOP_N]
     return positives, negatives
 
 
